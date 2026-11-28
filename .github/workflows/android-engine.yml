@@ -1,0 +1,40 @@
+name: android-engine
+
+on:
+  push:
+    branches: [feat/android-1-to-1-port]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-libcrate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.85"
+          targets: aarch64-linux-android
+
+      - uses: nttld/setup-ndk@v1
+        id: ndk
+        with:
+          ndk-version: r26b
+          add-to-path: true
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
+
+      - name: Build libcrate.so
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: cargo ndk -t arm64-v8a -P 30 build --release -p crate-android-jni
+
+      - name: Check artifact
+        run: test -f target/aarch64-linux-android/release/libcrate.so
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: libcrate-arm64-v8a
+          path: target/aarch64-linux-android/release/libcrate.so
