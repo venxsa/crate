@@ -1,0 +1,69 @@
+name: android-engine
+
+on:
+  push:
+    branches: [feat/android-1-to-1-port]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-libcrate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.85"
+          targets: aarch64-linux-android
+
+      - uses: nttld/setup-ndk@v1
+        id: ndk
+        with:
+          ndk-version: r26b
+          add-to-path: true
+
+      - name: Install cargo-ndk
+        # 3.5.4: newer releases need a newer Rust than the 1.85 this builds with.
+        run: cargo install cargo-ndk --version 3.5.4 --locked
+
+      - name: Install the native libraries' build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends meson ninja-build pkg-config patchelf
+
+      - uses: actions/cache@v4
+        id: slirp
+        with:
+          path: ${{ runner.temp }}/android-slirp/lib
+          key: android-slirp-r26b-${{ hashFiles('tools/android/build-slirp.sh') }}
+
+      # libcrate.so links libslirp, which Android doesn't have.
+      - name: Build libslirp and GLib
+        if: steps.slirp.outputs.cache-hit != 'true'
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: tools/android/build-slirp.sh "$RUNNER_TEMP/android-slirp"
+
+      - name: Build libcrate.so
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+          SLIRP_LIB_DIR: ${{ runner.temp }}/android-slirp/lib
+        run: cargo ndk -t arm64-v8a --platform 30 build --release -p crate-android-jni
+
+      # The Cargo target can't be called `crate`, a Rust keyword, so it builds
+      # libcrate_android.so, whose soname is libcrate.so: the name apps load.
+      - name: Name the library libcrate.so
+        run: |
+          cd target/aarch64-linux-android/release
+          cp libcrate_android.so libcrate.so
+
+      - name: Check artifact
+        run: test -f target/aarch64-linux-android/release/libcrate.so
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: libcrate-arm64-v8a
+          path: |
+            target/aarch64-linux-android/release/libcrate.so
+            ${{ runner.temp }}/android-slirp/lib/*.so

@@ -18,6 +18,7 @@ slirp = []
 [dependencies]
 crate-core.workspace = true
 libc.workspace = true
+flate2.workspace = true
 
 [lints]
 workspace = true

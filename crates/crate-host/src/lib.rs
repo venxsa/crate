@@ -7,8 +7,11 @@
 //! and the GPU (virglrenderer over EGL, loaded at run time).
 
 pub mod disk;
+#[cfg(feature = "slirp")]
+mod dns;
 #[cfg(target_arch = "aarch64")]
 pub mod jit;
+pub mod qcow2;
 pub mod ram;
 #[cfg(feature = "slirp")]
 pub mod slirp;

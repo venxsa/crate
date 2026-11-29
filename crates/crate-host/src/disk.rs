@@ -2,12 +2,14 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! A raw disk image file.
+//! Disk image files: raw ones here, qcow2 ones in [`crate::qcow2`], and
+//! [`open_image`], which opens either.
 
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::unix::fs::FileExt;
 use std::path::Path;
+use std::sync::Arc;
 
 use crate_core::block::BlockBackend;
 use crate_core::{Error, Result};
@@ -24,6 +26,54 @@ pub enum Flush {
     /// Nothing: fastest, for scratch disks, but a host crash can lose recent
     /// writes.
     Ignore,
+}
+
+/// What an image file is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    /// qcow2 if the file begins with its magic number, else raw. Name the
+    /// format of a raw disk a guest writes: the guest decides what its first
+    /// bytes are.
+    Probe,
+    /// The file's bytes are the disk's (`.raw`, `.img`).
+    Raw,
+    Qcow2,
+}
+
+/// Opens the disk image at `path`.
+pub fn open_image(
+    path: &Path,
+    format: Format,
+    read_only: bool,
+    flush: Flush,
+) -> Result<Arc<dyn BlockBackend>> {
+    let format = match format {
+        Format::Probe => {
+            let file = File::open(path)
+                .map_err(|e| Error::io(format!("opening disk {}", path.display()), e))?;
+            let mut magic = [0; 4];
+            match file.read_exact_at(&mut magic, 0) {
+                Ok(()) if magic == crate::qcow2::MAGIC => Format::Qcow2,
+                Ok(()) => Format::Raw,
+                Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => Format::Raw,
+                Err(e) => {
+                    return Err(Error::io(format!("reading disk {}", path.display()), e));
+                }
+            }
+        }
+        named => named,
+    };
+    Ok(match format {
+        Format::Qcow2 => {
+            let file = OpenOptions::new()
+                .read(true)
+                .write(!read_only)
+                .open(path)
+                .map_err(|e| Error::io(format!("opening disk {}", path.display()), e))?;
+            Arc::new(crate::qcow2::Qcow2::new(file, read_only, flush)?)
+        }
+        Format::Raw | Format::Probe => Arc::new(FileDisk::open_with(path, read_only, flush)?),
+    })
 }
 
 pub struct FileDisk {
@@ -71,21 +121,26 @@ impl BlockBackend for FileDisk {
         self.file.write_all_at(buf, offset)
     }
     fn flush(&self) -> io::Result<()> {
-        match self.flush {
-            Flush::Data => self.file.sync_data(),
-            #[cfg(target_vendor = "apple")]
-            Flush::Full => {
-                use std::os::fd::AsRawFd;
-                // SAFETY: an fcntl with no argument on our own descriptor.
-                match unsafe { libc::fcntl(self.file.as_raw_fd(), libc::F_FULLFSYNC) } {
-                    -1 => Err(io::Error::last_os_error()),
-                    _ => Ok(()),
-                }
+        sync(&self.file, self.flush)
+    }
+}
+
+/// What a guest's flush does to an image file.
+pub(crate) fn sync(file: &File, flush: Flush) -> io::Result<()> {
+    match flush {
+        Flush::Data => file.sync_data(),
+        #[cfg(target_vendor = "apple")]
+        Flush::Full => {
+            use std::os::fd::AsRawFd;
+            // SAFETY: an fcntl with no argument on our own descriptor.
+            match unsafe { libc::fcntl(file.as_raw_fd(), libc::F_FULLFSYNC) } {
+                -1 => Err(io::Error::last_os_error()),
+                _ => Ok(()),
             }
-            #[cfg(not(target_vendor = "apple"))]
-            Flush::Full => self.file.sync_data(),
-            Flush::Ignore => Ok(()),
         }
+        #[cfg(not(target_vendor = "apple"))]
+        Flush::Full => file.sync_data(),
+        Flush::Ignore => Ok(()),
     }
 }
 

@@ -9,7 +9,9 @@
 //! MAP_JIT), the two addresses are the same and the writing thread switches
 //! the region between the two states. Where it does not (iOS, Linux with a
 //! strict policy), the same pages are mapped twice: once writable, once
-//! executable. The translator never assumes which: it writes through
+//! executable (on Linux and Android, two shared mappings of one memfd, which
+//! is what Android's SELinux policy permits an unprivileged app). The
+//! translator never assumes which: it writes through
 //! `write_base` and branches to addresses inside `exec_base`.
 //!
 //! On iOS an app may not make memory executable on its own; only a debugger
@@ -392,11 +394,26 @@ unsafe fn dual_map(len: usize) -> Result<(*mut u8, *mut u8)> {
     Ok((exec as *mut u8, write.cast()))
 }
 
-#[cfg(target_os = "linux")]
+/// Linux and Android: an anonymous file from `memfd_create`, mapped shared
+/// twice. On Android this is the arrangement SELinux lets an app have: no
+/// page is ever writable and executable at once, and nothing asks to turn a
+/// writable page into an executable one (`execmod`). The system call is made
+/// directly because older C libraries (bionic before API 30) have no wrapper.
+///
+/// # Safety
+///
+/// `len` must be a non-zero multiple of the page size.
+#[cfg(any(target_os = "linux", target_os = "android"))]
 unsafe fn dual_map(len: usize) -> Result<(*mut u8, *mut u8)> {
     let fail = |what: &str| Error::Jit(format!("{what}: {}", std::io::Error::last_os_error()));
-    // SAFETY: the name is a valid C string.
-    let fd = unsafe { libc::memfd_create(c"crate-jit".as_ptr(), libc::MFD_CLOEXEC) };
+    // SAFETY: the name is a valid C string and the flags are memfd_create's.
+    let fd = unsafe {
+        libc::syscall(
+            libc::SYS_memfd_create,
+            c"crate-jit".as_ptr(),
+            libc::MFD_CLOEXEC,
+        )
+    } as libc::c_int;
     if fd < 0 {
         return Err(fail("memfd_create"));
     }
@@ -490,7 +507,10 @@ unsafe fn flush_icache_ranges(base: *mut u8, ranges: &[(usize, usize)]) {
 /// # Safety
 ///
 /// Every range, from `base`, must be mapped and readable.
-#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    target_arch = "aarch64"
+))]
 unsafe fn flush_icache_ranges(base: *mut u8, ranges: &[(usize, usize)]) {
     use std::arch::asm;
     if ranges.is_empty() {
@@ -531,7 +551,10 @@ unsafe fn flush_icache_ranges(base: *mut u8, ranges: &[(usize, usize)]) {
 /// # Safety
 ///
 /// The range must be mapped and readable.
-#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    target_arch = "aarch64"
+))]
 unsafe fn flush_icache(start: *mut u8, len: usize) {
     use std::arch::asm;
     let ctr: u64;

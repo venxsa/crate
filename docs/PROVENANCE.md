@@ -13,7 +13,20 @@ not consulted while working on crate.
 - Arm Power State Coordination Interface (DEN 0022).
 - Arm PrimeCell UART (PL011) Technical Reference Manual (DDI 0183).
 - Arm PrimeCell Real Time Clock (PL031) Technical Reference Manual.
-- OASIS Virtual I/O Device (VIRTIO) specification.
+- OASIS Virtual I/O Device (VIRTIO) specification, including its sound device
+  (version 1.2, section 5.14).
+- The published description of the qcow2 image format
+  (`docs/interop/qcow2` in the QEMU project: a format specification, not
+  source code) and RFC 1951, DEFLATE, for compressed clusters. The Android
+  port's reader and writer were written from the format's description; no
+  QEMU source was consulted. `qemu-img` is run as a program in CI to check the
+  two agree.
+- RFC 791 (IPv4), RFC 768 (UDP), RFC 9293 (TCP) and RFC 1624 (incremental
+  checksum updates), for the DNS redirection on hosts without
+  `/etc/resolv.conf`.
+- The Java Native Interface specification, and the Android NDK's public
+  headers and documentation (`ANativeWindow`, the system log), for the Android
+  bridge. Linux's `signal(7)`, `sigaltstack(2)` and `memfd_create(2)`.
 - PCI Express Base Specification (configuration space, ECAM).
 - Devicetree Specification (devicetree.org).
 - Linux's own documentation: `Documentation/arch/arm64/booting.rst` and the
@@ -54,7 +67,8 @@ Today:
 | Dependency | License | For |
 |---|---|---|
 | libc | MIT OR Apache-2.0 | system calls |
-| flate2, miniz_oxide, adler2, crc32fast, simd-adler32, cfg-if | MIT, or MIT among their choices | gzip-compressed kernels |
+| flate2, miniz_oxide, adler2, crc32fast, simd-adler32, cfg-if | MIT, or MIT among their choices | gzip-compressed kernels, compressed qcow2 clusters |
+| jni, jni-sys, cesu8, combine, bytes, memchr, log, thiserror (with its derive's proc-macro2, quote, syn, unicode-ident) | MIT, Apache-2.0 OR MIT, or Unicode among them | the Android bridge only |
 | libslirp (system library, linked dynamically) | BSD-3-Clause | user-mode networking |
 | virglrenderer (loaded at run time if present) | MIT | 3D for virtio-gpu |
 | an EGL, ANGLE's on Apple systems (loaded at run time if present) | BSD-3-Clause | the contexts virglrenderer renders on |

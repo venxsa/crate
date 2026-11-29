@@ -1,0 +1,40 @@
+# The Android port. Tests run on an arm64 Linux runner, whose executable
+# memory, signals and system calls are the ones Android's kernel has; the
+# Android target itself is type-checked. The APK, with the native libraries
+# the engine uses, is built by the app's repository.
+name: android
+on: [push, pull_request]
+
+jobs:
+  test-linux-arm64:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y libglib2.0-dev meson ninja-build pkg-config qemu-utils
+      - run: rustup toolchain install stable --profile minimal
+      # crate needs libslirp 4.9 (slirp_pollfds_fill_socket); the runner's
+      # packages have an older one.
+      - name: Build libslirp
+        run: |
+          cd "$RUNNER_TEMP"
+          curl --fail --location --silent --show-error --retry 3 --output libslirp.tar.gz \
+              https://gitlab.freedesktop.org/slirp/libslirp/-/archive/v4.9.7/libslirp-v4.9.7.tar.gz
+          echo "d2567fa06a6357c7755d61c67293b2c0bf069b3f2173bde6b76cf768529a1938  libslirp.tar.gz" | sha256sum --check
+          tar -xf libslirp.tar.gz
+          meson setup slirp-build libslirp-v4.9.7 --prefix "$RUNNER_TEMP/slirp" --libdir lib --buildtype release
+          meson install -C slirp-build
+      - run: cargo +stable test --workspace
+        env:
+          CRATE_REQUIRE_QEMU_IMG: '1'
+          SLIRP_LIB_DIR: ${{ runner.temp }}/slirp/lib
+          LD_LIBRARY_PATH: ${{ runner.temp }}/slirp/lib
+
+  check-android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal --component clippy
+      - run: rustup target add --toolchain stable aarch64-linux-android
+      - run: cargo +stable clippy -p crate-android-jni -p crate-ffi --target aarch64-linux-android

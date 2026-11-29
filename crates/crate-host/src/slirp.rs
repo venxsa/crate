@@ -21,6 +21,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
+use crate::dns::DnsRelay;
 use crate_core::net::{FrameSink, NetBackend};
 use crate_core::{Error, Result, debug, info, warn};
 
@@ -33,6 +34,8 @@ pub struct PortForward {
 }
 
 const GUEST: Ipv4Addr = Ipv4Addr::new(10, 0, 2, 15);
+/// The virtual DNS server the guest is told about.
+const NAMESERVER: Ipv4Addr = Ipv4Addr::new(10, 0, 2, 3);
 /// Frames waiting for the slirp thread beyond this are dropped.
 const TX_LIMIT: usize = 1024;
 
@@ -42,6 +45,7 @@ struct Shared {
     wake_write: OwnedFd,
     stop: AtomicBool,
     sink: OnceLock<Arc<dyn FrameSink>>,
+    dns: DnsRelay,
 }
 
 impl Shared {
@@ -94,11 +98,21 @@ impl UserNet {
                 wake_write,
                 stop: AtomicBool::new(false),
                 sink: OnceLock::new(),
+                dns: DnsRelay::new(NAMESERVER),
             }),
             forwards,
             ipv6,
             thread: Mutex::new(None),
         }))
+    }
+}
+
+impl UserNet {
+    /// Has the guest's questions to 10.0.2.3 answered by `server` instead of
+    /// the one libslirp finds in `/etc/resolv.conf`, which Android does not
+    /// have. `None` leaves them to libslirp. May be called at any time.
+    pub fn set_dns_server(&self, server: Option<Ipv4Addr>) {
+        self.shared.dns.set_upstream(server);
     }
 }
 
@@ -284,7 +298,9 @@ unsafe extern "C" fn send_packet(buf: *const c_void, len: usize, opaque: *mut c_
         )
     };
     if let Some(sink) = ctx.shared.sink.get() {
-        sink.deliver(frame);
+        let mut frame = frame.to_vec();
+        ctx.shared.dns.inbound(&mut frame);
+        sink.deliver(&frame);
     }
     len as isize
 }
@@ -432,7 +448,25 @@ fn in6_addr(a: Ipv6Addr) -> In6Addr {
     In6Addr(a.octets())
 }
 
+/// Keeps SIGPIPE from ending the process where a socket cannot be told not to
+/// raise it (Linux, Android): there the signal goes to the writing thread,
+/// which is this one, and blocked it stays pending while the write returns
+/// EPIPE.
+#[cfg(not(target_vendor = "apple"))]
+fn block_sigpipe() {
+    // SAFETY: a zeroed set, initialized by sigemptyset before use.
+    let mut set: libc::sigset_t = unsafe { std::mem::zeroed() };
+    // SAFETY: operates on our own set and the calling thread's mask.
+    unsafe {
+        libc::sigemptyset(&mut set);
+        libc::sigaddset(&mut set, libc::SIGPIPE);
+        libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
+    }
+}
+
 fn run(shared: Arc<Shared>, forwards: Vec<PortForward>, ipv6: bool) {
+    #[cfg(not(target_vendor = "apple"))]
+    block_sigpipe();
     let prefix6 = Ipv6Addr::new(0xfec0, 0, 0, 0, 0, 0, 0, 0);
     let config = SlirpConfig {
         version: 4,
@@ -450,7 +484,7 @@ fn run(shared: Arc<Shared>, forwards: Vec<PortForward>, ipv6: bool) {
         tftp_path: std::ptr::null(),
         bootfile: std::ptr::null(),
         vdhcp_start: in_addr(GUEST),
-        vnameserver: in_addr(Ipv4Addr::new(10, 0, 2, 3)),
+        vnameserver: in_addr(NAMESERVER),
         vnameserver6: in6_addr(Ipv6Addr::new(0xfec0, 0, 0, 0, 0, 0, 0, 3)),
         vdnssearch: std::ptr::null(),
         vdomainname: std::ptr::null(),
@@ -543,7 +577,8 @@ fn run(shared: Arc<Shared>, forwards: Vec<PortForward>, ipv6: bool) {
             while unsafe { libc::read(wake_fd, buf.as_mut_ptr().cast(), buf.len()) } > 0 {}
         }
         let frames: Vec<Vec<u8>> = ctx.shared.tx.lock().unwrap().drain(..).collect();
-        for frame in frames {
+        for mut frame in frames {
+            ctx.shared.dns.outbound(&mut frame);
             // SAFETY: slirp is live and the frame is a valid buffer.
             unsafe { slirp_input(slirp, frame.as_ptr(), frame.len() as c_int) };
         }

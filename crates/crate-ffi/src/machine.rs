@@ -14,14 +14,15 @@ use std::time::Duration;
 
 use crate_core::board::CpuBackend;
 use crate_core::run::{RunControl, StopReason};
-use crate_host::disk::{FileDisk, Flush};
+use crate_host::disk::{Flush, Format, open_image};
 use crate_host::jit::JitRegion;
 use crate_host::slirp::UserNet;
 use crate_jit::backend::Jit;
 use crate_virt::{ConsoleConfig, InputConfig, NetworkConfig, VirtConfig, VirtMachine};
 
 use crate::config::{
-    Backend, Config, DISK_FULL_FLUSH, DISK_NO_FLUSH, DISK_READ_ONLY, StateCallback,
+    Backend, Config, DISK_FORMAT_QCOW2, DISK_FORMAT_RAW, DISK_FULL_FLUSH, DISK_NO_FLUSH,
+    DISK_READ_ONLY, StateCallback,
 };
 use crate::display::{self, AppDisplay};
 use crate::{Status, fail, fail_with, guarded, panic_message};
@@ -108,6 +109,7 @@ impl Shared {
 pub struct Machine {
     pub(crate) virt: Arc<VirtMachine>,
     pub(crate) displays: Vec<Arc<AppDisplay>>,
+    networks: Vec<Arc<UserNet>>,
     backend: Mutex<Option<Box<dyn CpuBackend + Send>>>,
     shared: Arc<Shared>,
     thread: Mutex<Option<JoinHandle<()>>>,
@@ -168,7 +170,14 @@ fn backend(config: &Config) -> Result<Box<dyn CpuBackend + Send>, Status> {
     Ok(Box::new(Jit::new().in_region(region)))
 }
 
-fn build(config: &Config) -> Result<(VirtMachine, Vec<Arc<AppDisplay>>), Status> {
+/// A machine made from a config, with what the API reaches into afterwards.
+struct Built {
+    virt: VirtMachine,
+    displays: Vec<Arc<AppDisplay>>,
+    networks: Vec<Arc<UserNet>>,
+}
+
+fn build(config: &Config) -> Result<Built, Status> {
     let kernel = config
         .kernel
         .clone()
@@ -182,15 +191,25 @@ fn build(config: &Config) -> Result<(VirtMachine, Vec<Arc<AppDisplay>>), Status>
         } else {
             Flush::Data
         };
-        let file = FileDisk::open_with(&disk.path, disk.flags & DISK_READ_ONLY != 0, flush)
-            .map_err(fail_with)?;
-        disks.push(Arc::new(file));
+        let format = if disk.flags & DISK_FORMAT_RAW != 0 {
+            Format::Raw
+        } else if disk.flags & DISK_FORMAT_QCOW2 != 0 {
+            Format::Qcow2
+        } else {
+            Format::Probe
+        };
+        let read_only = disk.flags & DISK_READ_ONLY != 0;
+        disks.push(open_image(&disk.path, format, read_only, flush).map_err(fail_with)?);
     }
     let mut networks = Vec::new();
+    let mut user_nets = Vec::new();
     for network in &config.networks {
+        let backend =
+            UserNet::with_ipv6(network.forwards.clone(), network.ipv6).map_err(fail_with)?;
+        backend.set_dns_server(network.dns);
+        user_nets.push(backend.clone());
         networks.push(NetworkConfig {
-            backend: UserNet::with_ipv6(network.forwards.clone(), network.ipv6)
-                .map_err(fail_with)?,
+            backend,
             mac: network.mac,
         });
     }
@@ -221,6 +240,9 @@ fn build(config: &Config) -> Result<(VirtMachine, Vec<Arc<AppDisplay>>), Status>
         })
         .collect();
     let (sinks, displays) = display::build(config);
+    let sound = config
+        .sound
+        .map(|sound| Arc::new(sound) as Arc<dyn crate_core::audio::AudioSink>);
     let virt = VirtMachine::new(VirtConfig {
         cpus: config.cpus,
         memory: config.memory,
@@ -236,10 +258,15 @@ fn build(config: &Config) -> Result<(VirtMachine, Vec<Arc<AppDisplay>>), Status>
             keyboard: config.input & display::INPUT_KEYBOARD != 0,
             tablet: config.input & display::INPUT_TABLET != 0,
         },
+        sound,
     })
     .map_err(fail_with)?;
     display::serve(&sinks, &virt)?;
-    Ok((virt, sinks))
+    Ok(Built {
+        virt,
+        displays: sinks,
+        networks: user_nets,
+    })
 }
 
 /// `crate_machine_create`.
@@ -265,13 +292,18 @@ pub unsafe extern "C" fn crate_machine_create(
         }
         install_panic_hook();
         let made = backend(config).and_then(|backend| Ok((backend, build(config)?)));
-        let (backend, (virt, displays)) = match made {
+        let (backend, made) = match made {
             Ok(made) => made,
             Err(status) => {
                 EXISTS.store(false, Ordering::Release);
                 return status;
             }
         };
+        let Built {
+            virt,
+            displays,
+            networks,
+        } = made;
         crate_core::info!(
             "{} CPUs, {} MiB, on {}",
             config.cpus,
@@ -281,6 +313,7 @@ pub unsafe extern "C" fn crate_machine_create(
         let built = Box::new(Machine {
             virt: Arc::new(virt),
             displays,
+            networks,
             backend: Mutex::new(Some(backend)),
             shared: Arc::new(Shared {
                 status: Mutex::new(Current {
@@ -510,6 +543,39 @@ pub unsafe extern "C" fn crate_machine_free(machine: *mut Machine) {
     *RUNNING.lock().unwrap() = None;
     drop(m);
     EXISTS.store(false, Ordering::Release);
+}
+
+/// `crate_machine_set_dns_server`.
+///
+/// # Safety
+///
+/// `machine` is NULL or a live machine; `address` is NULL or a
+/// NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crate_machine_set_dns_server(
+    machine: *mut Machine,
+    network: u32,
+    address: *const std::ffi::c_char,
+) -> Status {
+    guarded(|| {
+        // SAFETY: the caller's contract.
+        let m = match unsafe { machine_ref(machine) } {
+            Ok(m) => m,
+            Err(status) => return status,
+        };
+        // SAFETY: the caller's contract.
+        let dns = match unsafe { crate::config::dns_address(address) } {
+            Ok(dns) => dns,
+            Err(status) => return status,
+        };
+        match m.networks.get(network as usize) {
+            Some(net) => {
+                net.set_dns_server(dns);
+                Status::Ok
+            }
+            None => fail(Status::InvalidArgument, format!("no network {network}")),
+        }
+    })
 }
 
 /// `crate_console_write`.

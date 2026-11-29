@@ -19,7 +19,7 @@ use crate_core::display::Mode;
 use crate_core::log::Level;
 use crate_core::run::StopReason;
 use crate_core::{Error, Result};
-use crate_host::disk::FileDisk;
+use crate_host::disk::{Flush, Format, open_image};
 use crate_host::slirp::{PortForward, UserNet};
 use crate_virt::{
     ConsoleConfig, ConsoleKind, DisplayConfig, InputConfig, NetworkConfig, VirtConfig, VirtMachine,
@@ -337,7 +337,7 @@ fn serve_console(
 fn run(args: Args) -> Result<StopReason> {
     let mut disks: Vec<Arc<dyn crate_core::block::BlockBackend>> = Vec::new();
     for (path, read_only) in &args.disks {
-        disks.push(Arc::new(FileDisk::open(path, *read_only)?));
+        disks.push(open_image(path, Format::Probe, *read_only, Flush::Data)?);
     }
     let mut networks = Vec::new();
     if args.net {
@@ -407,6 +407,7 @@ fn run(args: Args) -> Result<StopReason> {
             keyboard: args.display.is_some(),
             tablet: args.display.is_some(),
         },
+        sound: None,
     })?);
 
     if let (Some(server), Some(control)) = (&vnc, machine.display(0)) {
