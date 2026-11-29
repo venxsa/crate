@@ -24,7 +24,8 @@ jobs:
           add-to-path: true
 
       - name: Install cargo-ndk
-        run: cargo install cargo-ndk --locked
+        # 3.5.4: newer releases need a newer Rust than the 1.85 this builds with.
+        run: cargo install cargo-ndk --version 3.5.4 --locked
 
       - name: Install the native libraries' build tools
         run: |
@@ -48,7 +49,7 @@ jobs:
         env:
           ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
           SLIRP_LIB_DIR: ${{ runner.temp }}/android-slirp/lib
-        run: cargo ndk -t arm64-v8a -P 30 build --release -p crate-android-jni
+        run: cargo ndk -t arm64-v8a --platform 30 build --release -p crate-android-jni
 
       # The Cargo target can't be called `crate`, a Rust keyword, so it builds
       # libcrate_android.so, whose soname is libcrate.so: the name apps load.

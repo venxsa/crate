@@ -119,7 +119,7 @@ their releases:
 
     ANDROID_NDK_HOME=/path/to/ndk tools/android/build-slirp.sh target/android-slirp
     SLIRP_LIB_DIR=$PWD/target/android-slirp/lib \
-        cargo ndk -t arm64-v8a -P 30 build --release -p crate-android-jni
+        cargo ndk -t arm64-v8a --platform 30 build --release -p crate-android-jni
 
 producing `libcrate_android.so` (a Cargo target can't be named `crate`, a Rust
 keyword). Its soname is `libcrate.so`, the name to install it under.

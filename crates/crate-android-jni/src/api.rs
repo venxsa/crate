@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use jni::JNIEnv;
 use jni::objects::{JByteArray, JIntArray, JObject, JObjectArray, JString};
-use jni::sys::{JNI_FALSE, jboolean, jbyteArray, jfloat, jint, jobject, jstring};
+use jni::sys::{JNI_FALSE, jboolean, jbyteArray, jfloat, jint, jstring};
 
 use crate::hub::{AUDIO, CONSOLE, EVENTS, LOG};
 use crate::vm::{self, Spec};
@@ -203,15 +203,15 @@ pub extern "system" fn Java_dev_venxsa_crate_engine_NativeBridge_stopVm<'l>(
 pub extern "system" fn Java_dev_venxsa_crate_engine_NativeBridge_setSurface<'l>(
     env: JNIEnv<'l>,
     _this: JObject<'l>,
-    surface: jobject,
+    surface: JObject<'l>,
 ) {
     guarded((), || {
-        let window: Option<window::Window> = if surface.is_null() {
+        let window: Option<window::Window> = if surface.as_raw().is_null() {
             None
         } else {
             // SAFETY: this thread's environment, and the Surface argument of
             // this call.
-            unsafe { Window::from_surface(env.get_raw(), surface) }
+            unsafe { Window::from_surface(env.get_raw(), surface.as_raw()) }
         };
         vm::set_window(window);
     });
