@@ -104,20 +104,25 @@ macOS), and an unprivileged app needs nothing special: no root and no
   each vCPU thread keeps an alternate signal stack and blocks the signals
   another thread can take.
 - **3D** is virglrenderer on the device's own EGL and OpenGL ES 3 driver.
-  virglrenderer, libepoxy, libslirp and GLib are built for Android by the app's
-  workflow and shipped in its APK.
+  The app builds virglrenderer and libepoxy for Android and ships them, with
+  libslirp and GLib, in its APK. virglrenderer is built without its EGL winsys,
+  whose upstream build needs GBM: crate makes every context itself.
 - **Disks** are raw images or qcow2.
 - **Sound** is a virtio-snd playback stream (signed 16-bit, 44.1 or 48 kHz),
   handed to the app, which plays it with `AudioTrack`. There is no capture.
 - **DNS.** Android has no `/etc/resolv.conf`, so the app passes the network's
   server with `crate_config_set_network_dns`.
 
-`crates/crate-android-jni` builds the library the app loads:
+`crates/crate-android-jni` builds the library the app loads. It links
+libslirp, which `tools/android/build-slirp.sh` cross-builds, with GLib, from
+their releases:
 
-    SLIRP_LIB_DIR=/path/to/android/libs \
-        cargo ndk -t arm64-v8a build --release -p crate-android-jni
+    ANDROID_NDK_HOME=/path/to/ndk tools/android/build-slirp.sh target/android-slirp
+    SLIRP_LIB_DIR=$PWD/target/android-slirp/lib \
+        cargo ndk -t arm64-v8a -P 30 build --release -p crate-android-jni
 
-producing `libcrate_android.so`, which the app installs as `libcrate.so`.
+producing `libcrate_android.so` (a Cargo target can't be named `crate`, a Rust
+keyword). Its soname is `libcrate.so`, the name to install it under.
 
 ## Running a guest on a Mac
 

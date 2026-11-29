@@ -90,7 +90,15 @@ const GL_UNSIGNED_BYTE: u32 = 0x1401;
 
 // virglrenderer.h
 const VIRGL_RENDERER_USE_GLES: c_int = 1 << 4;
+/// The callbacks given to virglrenderer. Version 4 adds `get_egl_display`,
+/// with which virglrenderer drives that display's EGL extensions itself
+/// through its EGL winsys. Its Android build has none (upstream's needs GBM,
+/// which Android has not), so there it gets version 3: the contexts all come
+/// from the callbacks, and it never asks for the display.
+#[cfg(not(target_os = "android"))]
 const VIRGL_RENDERER_CALLBACKS_VERSION: c_int = 4;
+#[cfg(target_os = "android")]
+const VIRGL_RENDERER_CALLBACKS_VERSION: c_int = 3;
 const CAPSET_VIRGL: u32 = 1;
 const CAPSET_VIRGL2: u32 = 2;
 
