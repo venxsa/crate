@@ -3,15 +3,20 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The 3D renderer behind virtio-gpu: virglrenderer, which turns the guest's
-//! Gallium command streams into OpenGL ES, on EGL contexts made here through
-//! ANGLE (Vulkan by default, where it gives the guest OpenGL ES 3.1).
+//! Gallium command streams into OpenGL ES, on EGL contexts made here. On
+//! Android they are contexts of the device's own EGL and OpenGL ES driver
+//! (3.2 where it has it, else 3.1 or 3.0), with no translation layer in
+//! between; on Apple systems they come through ANGLE (Vulkan by default,
+//! where it gives the guest OpenGL ES 3.1).
 //!
 //! Both libraries are loaded when a machine asks for 3D, not linked, so crate
 //! builds and runs without them; a GPU that cannot start is 2D. They are found
 //! by name: `CRATE_VIRGLRENDERER` and `CRATE_EGL` override the defaults
 //! (`libvirglrenderer.1.dylib` and ANGLE's `EGL.framework` on a Mac, which
 //! dyld finds through `DYLD_LIBRARY_PATH` and `DYLD_FRAMEWORK_PATH`; the
-//! frameworks an iOS app embeds; the usual sonames elsewhere). ANGLE's
+//! frameworks an iOS app embeds; `libvirglrenderer.so` from the app's own
+//! libraries and the system's `libEGL.so` on Android; the usual sonames
+//! elsewhere). ANGLE's
 //! back end is `CRATE_ANGLE_PLATFORM` (vulkan, metal or default), or ANGLE's
 //! own `ANGLE_DEFAULT_PLATFORM` when that is set.
 //!
@@ -61,10 +66,13 @@ const EGL_CONTEXT_OPENGL_DEBUG: i32 = 0x31b0;
 const GL_DEBUG_OUTPUT: u32 = 0x92e0;
 const GL_DEBUG_OUTPUT_SYNCHRONOUS: u32 = 0x8242;
 // EGL_ANGLE_platform_angle and its Vulkan and Metal extensions.
-const EGL_PLATFORM_ANGLE_ANGLE: u32 = 0x3202;
-const EGL_PLATFORM_ANGLE_TYPE_ANGLE: i32 = 0x3203;
-const EGL_PLATFORM_ANGLE_TYPE_VULKAN_ANGLE: i32 = 0x3450;
-const EGL_PLATFORM_ANGLE_TYPE_METAL_ANGLE: i32 = 0x3489;
+#[cfg(not(target_os = "android"))]
+mod angle {
+    pub const PLATFORM_ANGLE: u32 = 0x3202;
+    pub const TYPE: i32 = 0x3203;
+    pub const TYPE_VULKAN: i32 = 0x3450;
+    pub const TYPE_METAL: i32 = 0x3489;
+}
 
 const EGL_DRAW: i32 = 0x3059;
 const EGL_READ: i32 = 0x305a;
@@ -479,9 +487,15 @@ const EGL_NAMES: &[&str] = &["@rpath/EGL.framework/EGL"];
 const VIRGL_NAMES: &[&str] = &["libvirglrenderer.1.dylib"];
 #[cfg(target_os = "macos")]
 const EGL_NAMES: &[&str] = &["EGL.framework/Versions/Current/EGL", "libEGL.dylib"];
-#[cfg(not(target_vendor = "apple"))]
+// An APK's libraries carry no version suffix, and Android's EGL is
+// `libEGL.so`.
+#[cfg(target_os = "android")]
+const VIRGL_NAMES: &[&str] = &["libvirglrenderer.so"];
+#[cfg(target_os = "android")]
+const EGL_NAMES: &[&str] = &["libEGL.so"];
+#[cfg(not(any(target_vendor = "apple", target_os = "android")))]
 const VIRGL_NAMES: &[&str] = &["libvirglrenderer.so.1"];
-#[cfg(not(target_vendor = "apple"))]
+#[cfg(not(any(target_vendor = "apple", target_os = "android")))]
 const EGL_NAMES: &[&str] = &["libEGL.so.1"];
 
 /// virglrenderer and the EGL state it runs on.
@@ -635,7 +649,7 @@ impl Inner {
             framebuffer,
             gl,
             _callbacks: callbacks,
-            description: format!("virglrenderer, ANGLE {platform}: {renderer}, {version}"),
+            description: format!("virglrenderer, {platform}: {renderer}, {version}"),
             backings: HashMap::new(),
             fences: VecDeque::new(),
             _libraries: [egl_library, virgl_library],
@@ -671,34 +685,14 @@ fn gl_string(gl: &GlFunctions, name: u32) -> String {
     }
 }
 
-/// The display: ANGLE on the platform asked for, or EGL's default.
+/// The display: the device's own EGL.
+#[cfg(target_os = "android")]
 fn open_display(egl: &EglFunctions) -> Result<(EglDisplay, &'static str)> {
-    let wanted = std::env::var("CRATE_ANGLE_PLATFORM").unwrap_or_default();
-    let angle_env = std::env::var_os("ANGLE_DEFAULT_PLATFORM").is_some();
-    let platform = match wanted.as_str() {
-        "metal" => Some((EGL_PLATFORM_ANGLE_TYPE_METAL_ANGLE, "Metal")),
-        "default" => None,
-        "vulkan" => Some((EGL_PLATFORM_ANGLE_TYPE_VULKAN_ANGLE, "Vulkan")),
-        _ if angle_env => None,
-        _ => Some((EGL_PLATFORM_ANGLE_TYPE_VULKAN_ANGLE, "Vulkan")),
-    };
-    if let Some((kind, name)) = platform {
-        if let Ok(get) = egl.proc("eglGetPlatformDisplayEXT") {
-            type GetPlatformDisplay =
-                unsafe extern "C" fn(u32, *mut c_void, *const i32) -> EglDisplay;
-            // SAFETY: EGL_EXT_platform_base's signature, whose attributes are
-            // EGLint (EGL 1.5's eglGetPlatformDisplay takes EGLAttrib).
-            let get = unsafe { std::mem::transmute::<*mut c_void, GetPlatformDisplay>(get) };
-            let attribs = [EGL_PLATFORM_ANGLE_TYPE_ANGLE, kind, EGL_NONE];
-            // SAFETY: ANGLE's platform with attributes ending in EGL_NONE.
-            let display =
-                unsafe { get(EGL_PLATFORM_ANGLE_ANGLE, ptr::null_mut(), attribs.as_ptr()) };
-            if !display.is_null() {
-                return Ok((display, name));
-            }
-            warn!("virgl: ANGLE has no {name} display; trying EGL's default");
-        }
-    }
+    Ok((default_display(egl)?, "native EGL"))
+}
+
+/// EGL_DEFAULT_DISPLAY.
+fn default_display(egl: &EglFunctions) -> Result<EglDisplay> {
     // SAFETY: EGL_DEFAULT_DISPLAY.
     let display = unsafe { (egl.eglGetDisplay)(ptr::null_mut()) };
     if display.is_null() {
@@ -709,12 +703,44 @@ fn open_display(egl: &EglFunctions) -> Result<(EglDisplay, &'static str)> {
         }
         return Err(Error::Unsupported("no EGL display".into()));
     }
+    Ok(display)
+}
+
+/// The display: ANGLE on the platform asked for, or EGL's default.
+#[cfg(not(target_os = "android"))]
+fn open_display(egl: &EglFunctions) -> Result<(EglDisplay, &'static str)> {
+    let wanted = std::env::var("CRATE_ANGLE_PLATFORM").unwrap_or_default();
+    let angle_env = std::env::var_os("ANGLE_DEFAULT_PLATFORM").is_some();
+    let platform = match wanted.as_str() {
+        "metal" => Some((angle::TYPE_METAL, "ANGLE Metal")),
+        "default" => None,
+        "vulkan" => Some((angle::TYPE_VULKAN, "ANGLE Vulkan")),
+        _ if angle_env => None,
+        _ => Some((angle::TYPE_VULKAN, "ANGLE Vulkan")),
+    };
+    if let Some((kind, name)) = platform {
+        if let Ok(get) = egl.proc("eglGetPlatformDisplayEXT") {
+            type GetPlatformDisplay =
+                unsafe extern "C" fn(u32, *mut c_void, *const i32) -> EglDisplay;
+            // SAFETY: EGL_EXT_platform_base's signature, whose attributes are
+            // EGLint (EGL 1.5's eglGetPlatformDisplay takes EGLAttrib).
+            let get = unsafe { std::mem::transmute::<*mut c_void, GetPlatformDisplay>(get) };
+            let attribs = [angle::TYPE, kind, EGL_NONE];
+            // SAFETY: ANGLE's platform with attributes ending in EGL_NONE.
+            let display = unsafe { get(angle::PLATFORM_ANGLE, ptr::null_mut(), attribs.as_ptr()) };
+            if !display.is_null() {
+                return Ok((display, name));
+            }
+            warn!("virgl: no {name} display; trying EGL's default");
+        }
+    }
+    let display = default_display(egl)?;
     Ok((
         display,
         if angle_env {
-            "(ANGLE_DEFAULT_PLATFORM)"
+            "ANGLE (ANGLE_DEFAULT_PLATFORM)"
         } else {
-            "default"
+            "default EGL"
         },
     ))
 }

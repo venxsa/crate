@@ -9,7 +9,8 @@
 //! child's registers are read from the signal's machine context. Any
 //! divergence means the translator got an instruction wrong.
 
-#![cfg(target_arch = "aarch64")]
+// It reads the child's registers from a macOS machine context.
+#![cfg(all(target_arch = "aarch64", target_vendor = "apple"))]
 
 use std::sync::Arc;
 

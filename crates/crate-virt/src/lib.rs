@@ -15,6 +15,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use crate_core::audio::AudioSink;
 use crate_core::block::BlockBackend;
 use crate_core::board::{Board, BootState, CpuBackend};
 use crate_core::bus::MmioBus;
@@ -31,6 +32,7 @@ use crate_devices::virtio::console::{Console, ConsoleInput};
 use crate_devices::virtio::gpu::{Gpu, GpuConfig, GpuControl};
 use crate_devices::virtio::input::{Input, InputKind, Inputs};
 use crate_devices::virtio::mmio::VirtioMmio;
+use crate_devices::virtio::sound::Sound;
 use crate_devices::virtio::{VirtioDevice, block::Block, net::Net};
 use crate_devices::{pl011, pl011::Pl011, pl031, pl031::Pl031};
 use crate_host::ram::AnonymousRam;
@@ -109,6 +111,8 @@ pub struct VirtConfig {
     /// virtio-gpu devices, each with one screen.
     pub displays: Vec<DisplayConfig>,
     pub input: InputConfig,
+    /// A virtio sound device playing on this sink.
+    pub sound: Option<Arc<dyn AudioSink>>,
 }
 
 enum ConsoleHandle {
@@ -157,6 +161,7 @@ impl VirtMachine {
             + config.displays.len()
             + config.input.keyboard as usize
             + config.input.tablet as usize
+            + config.sound.is_some() as usize
             + config
                 .consoles
                 .iter()
@@ -291,6 +296,9 @@ impl VirtMachine {
             let device = Input::new(InputKind::Tablet, "crate tablet");
             tablet = Some(device.sender());
             devices.push(Box::new(device));
+        }
+        if let Some(sink) = config.sound.take() {
+            devices.push(Box::new(Sound::new(sink)));
         }
         let virtio_count = devices.len();
         for (slot, device) in devices.into_iter().enumerate() {
@@ -660,6 +668,7 @@ mod tests {
             consoles: Vec::new(),
             displays: Vec::new(),
             input: InputConfig::default(),
+            sound: None,
         };
         assert!(matches!(
             VirtMachine::new(config(0, 1 << 30)),

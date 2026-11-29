@@ -49,11 +49,12 @@ changes incompatibly as needed (see
       crate-core        machine model: guest memory, CPUs, buses, interrupts, traits
       crate-jit         the translator (CPU backend for hosts without a hypervisor)
       crate-hvf         CPU backend on Apple's Hypervisor framework (macOS)
-      crate-devices     GICv3, UART, RTC, virtio (block, network, console)
+      crate-devices     GICv3, UART, RTC, virtio (block, network, console, GPU, input, sound)
       crate-virt        the virt machine: memory map, device tree, Linux boot
       crate-host        executable memory, guest RAM, disks, network, GPU
       crate-vnc         an optional VNC server for a display
       crate-ffi         the C API's implementation (libcrate)
+      crate-android-jni the Android app's JNI bridge (libcrate.so)
     tools/crate-run     command-line runner for development
     tools/vnc.py        screenshots and input through a VNC server
     docs/               plan, design, provenance
@@ -88,6 +89,35 @@ API, as an app does:
     target/release/crate-boot --backend jit --cpus 4 --memory 2048 \
         --kernel vmlinuz --initrd initrd.img --disk rootfs.img \
         --cmdline "console=ttyAMA0 root=/dev/vda rw" --forward 2230:22
+
+## Android
+
+On arm64 Android the CPU is the translator (`crate-hvf` is built only for
+macOS), and an unprivileged app needs nothing special: no root and no
+`/dev/kvm`.
+
+- **Executable memory** is one `memfd_create` file mapped twice, read-write for
+  the translator and read-execute for the CPUs, so no page is ever writable and
+  executable at once. The instruction cache is cleaned with `dc cvau` and
+  `ic ivau` after each write.
+- **Signals.** While translated code runs, SP points into the CPU's state, so
+  each vCPU thread keeps an alternate signal stack and blocks the signals
+  another thread can take.
+- **3D** is virglrenderer on the device's own EGL and OpenGL ES 3 driver.
+  virglrenderer, libepoxy, libslirp and GLib are built for Android by the app's
+  workflow and shipped in its APK.
+- **Disks** are raw images or qcow2.
+- **Sound** is a virtio-snd playback stream (signed 16-bit, 44.1 or 48 kHz),
+  handed to the app, which plays it with `AudioTrack`. There is no capture.
+- **DNS.** Android has no `/etc/resolv.conf`, so the app passes the network's
+  server with `crate_config_set_network_dns`.
+
+`crates/crate-android-jni` builds the library the app loads:
+
+    SLIRP_LIB_DIR=/path/to/android/libs \
+        cargo ndk -t arm64-v8a build --release -p crate-android-jni
+
+producing `libcrate_android.so`, which the app installs as `libcrate.so`.
 
 ## Running a guest on a Mac
 

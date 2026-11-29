@@ -20,6 +20,28 @@ use crate_core::log::Level;
 mod config;
 mod display;
 mod machine;
+mod sound;
+
+// The C functions and the types they take, for Rust crates that wrap this API
+// (the Android bridge).
+pub use config::{
+    Config, ConsoleCallbacks, InputReadyFn, OutputFn, StateFn, crate_config_add_console,
+    crate_config_add_disk, crate_config_add_network, crate_config_add_port_forward,
+    crate_config_free, crate_config_new, crate_config_set_cmdline, crate_config_set_cpu_backend,
+    crate_config_set_cpus, crate_config_set_initrd, crate_config_set_jit_size,
+    crate_config_set_kernel, crate_config_set_memory, crate_config_set_network_dns,
+    crate_config_set_state_callback,
+};
+pub use display::{
+    CFrame, DisplayCallbacks, DisplayMode, FrameFn, crate_config_add_display,
+    crate_config_add_input, crate_config_set_display_modes, crate_display_set_active,
+    crate_display_set_modes, crate_input_key, crate_input_pointer, crate_input_scroll,
+};
+pub use machine::{
+    Machine, crate_console_write, crate_machine_create, crate_machine_free, crate_machine_kill,
+    crate_machine_set_dns_server, crate_machine_start,
+};
+pub use sound::{SoundCallbacks, SoundPlayFn, SoundStartFn, SoundStopFn, crate_config_add_sound};
 
 /// Major version of the C API this library implements.
 pub const API_VERSION_MAJOR: u32 = 0;

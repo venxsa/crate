@@ -35,10 +35,25 @@ unsafe extern "C" {
     fn crate_jit_epilogue();
 }
 
+// What the object format puts before a C symbol's name: an underscore in
+// Mach-O, nothing in ELF (Linux, Android).
+#[cfg(target_vendor = "apple")]
+macro_rules! symbol {
+    ($name:literal) => {
+        concat!("_", $name)
+    };
+}
+#[cfg(not(target_vendor = "apple"))]
+macro_rules! symbol {
+    ($name:literal) => {
+        $name
+    };
+}
+
 core::arch::global_asm!(
     ".p2align 2",
-    ".globl _crate_jit_enter",
-    "_crate_jit_enter:",
+    concat!(".globl ", symbol!("crate_jit_enter")),
+    concat!(symbol!("crate_jit_enter"), ":"),
     // Save the host's callee-saved registers and make a frame.
     "stp x29, x30, [sp, #-176]!",
     "stp x19, x20, [sp, #16]",
@@ -97,8 +112,8 @@ core::arch::global_asm!(
     // Jump to the block.
     "ldr x16, [sp, #{dispatch}]",
     "br x16",
-    ".globl _crate_jit_epilogue",
-    "_crate_jit_epilogue:",
+    concat!(".globl ", symbol!("crate_jit_epilogue")),
+    concat!(symbol!("crate_jit_epilogue"), ":"),
     // Reached from a stub with SP = state block; return the exit code.
     "ldr w0, [sp, #{exit}]",
     "ldr x9, [sp, #{host_sp}]",
@@ -1941,14 +1956,25 @@ extern "C" fn on_dump_signal(_sig: libc::c_int) {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 fn install_dump_handler() {
     // SAFETY: installs a handler that only does async-signal-safe work.
     unsafe {
         let mut act: libc::sigaction = std::mem::zeroed();
         act.sa_sigaction = on_dump_signal as *const () as usize;
-        act.sa_flags = libc::SA_RESTART;
+        // On the alternate stack: while translated code runs, SP points into
+        // the CPU's state, and a frame pushed below it would land in the
+        // software TLB.
+        act.sa_flags = libc::SA_RESTART | libc::SA_ONSTACK;
         libc::sigaction(libc::SIGUSR1, &act, std::ptr::null_mut());
     }
+}
+
+/// In an Android app SIGUSR1 belongs to the runtime (ART), so the engine
+/// leaves it alone.
+#[cfg(target_os = "android")]
+fn install_dump_handler() {
+    let _ = on_dump_signal as extern "C" fn(libc::c_int);
 }
 
 /// Where the CPUs' translated code goes.
@@ -2095,6 +2121,7 @@ impl Cpu {
     /// Starts the CPU each time it is turned on, until the machine stops.
     fn power_cycle(&mut self, board: &Board, cache: &mut CodeCache) {
         user_initiated_thread();
+        let _signals = crate::signals::VcpuSignals::enter();
         let mut start = (self.cpu == 0).then_some((board.boot.pc, board.boot.x));
         loop {
             let (pc, x) = match start.take() {

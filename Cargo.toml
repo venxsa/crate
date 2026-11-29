@@ -15,7 +15,13 @@ publish = false
 libc = "0.2" # MIT OR Apache-2.0
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] } # MIT OR Apache-2.0; miniz_oxide: MIT OR Zlib OR Apache-2.0
 
+# The Android bridge's JNI bindings. Its own dependencies (cesu8, cfg-if,
+# combine, jni-sys, log, memchr, bytes, thiserror) are MIT or MIT among their
+# choices.
+jni = "0.21" # MIT OR Apache-2.0
+
 crate-core = { path = "crates/crate-core" }
+crate-ffi = { path = "crates/crate-ffi" }
 crate-devices = { path = "crates/crate-devices" }
 crate-jit = { path = "crates/crate-jit" }
 crate-host = { path = "crates/crate-host" }

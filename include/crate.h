@@ -148,8 +148,19 @@ crate_status crate_config_set_cmdline(crate_config *config, const char *cmdline)
    CRATE_ERR_UNSUPPORTED. */
 #define CRATE_DISK_DISCARD (1u << 3)
 
-/* A virtio block device on a raw image file. Disks appear to the guest in the
-   order they are added (vda, vdb, ...). */
+/* What the image file is. Without either, crate looks at the file: one that
+   begins as a qcow2 image does is qcow2, anything else raw. Name the format of
+   a raw disk the guest can write, so that what the guest writes at its start
+   never changes how the file is read next time. The two together are
+   CRATE_ERR_INVALID_ARGUMENT. */
+#define CRATE_DISK_FORMAT_RAW (1u << 4)
+#define CRATE_DISK_FORMAT_QCOW2 (1u << 5)
+
+/* A virtio block device on an image file: raw (.img, .raw) or qcow2. qcow2
+   images with a backing file, an external data file, encryption, zstd
+   compression, extended L2 entries or internal snapshots to be written are
+   refused. Disks appear to the guest in the order they are added (vda, vdb,
+   ...). */
 crate_status crate_config_add_disk(crate_config *config, const char *path, uint32_t flags);
 
 /* ---------------------------------------------------------------- network */
@@ -167,6 +178,13 @@ crate_status crate_config_set_network_mac(crate_config *config, uint32_t network
 
 /* IPv6 beside IPv4 on that network. Off by default. */
 crate_status crate_config_set_network_ipv6(crate_config *config, uint32_t network, bool enabled);
+
+/* The IPv4 address of the DNS server that answers what the guest asks
+   10.0.2.3. Without one (NULL or ""), libslirp uses the host's
+   /etc/resolv.conf, which Android does not have, so an Android app passes the
+   current network's server. */
+crate_status crate_config_set_network_dns(crate_config *config, uint32_t network,
+                                          const char *address);
 
 typedef enum crate_protocol {
     CRATE_TCP,
@@ -295,6 +313,28 @@ void crate_display_set_active(crate_machine *machine, uint32_t display, bool act
 crate_status crate_display_set_modes(crate_machine *machine, uint32_t display,
                                      const crate_display_mode *modes, size_t count);
 
+/* ---------------------------------------------------------------- sound */
+
+typedef struct crate_sound_callbacks {
+    size_t size; /* sizeof(crate_sound_callbacks) */
+    void *context;
+    /* The guest started or resumed playing: signed 16-bit little-endian
+       samples, interleaved, `channels` (1 or 2) of them to a frame, `rate`
+       frames a second. May be NULL. */
+    void (*start)(void *context, uint32_t rate, uint32_t channels);
+    /* The next samples, whole frames. */
+    void (*play)(void *context, const uint8_t *samples, size_t length);
+    /* The guest stopped or paused. May be NULL. */
+    void (*stop)(void *context);
+} crate_sound_callbacks;
+
+/* A virtio sound device (virtio-snd) with one playback stream. Its calls come
+   from the engine's threads, must not block and must not call into the
+   machine: crate keeps the guest's time itself, so an app that falls behind
+   drops samples. */
+crate_status crate_config_add_sound(crate_config *config,
+                                    const crate_sound_callbacks *callbacks);
+
 /* ---------------------------------------------------------------- input */
 
 #define CRATE_INPUT_KEYBOARD (1u << 0)
@@ -363,6 +403,11 @@ crate_status crate_machine_kill(crate_machine *machine);
 crate_status crate_machine_wait(crate_machine *machine, int64_t timeout_ms);
 
 crate_state crate_machine_state(const crate_machine *machine);
+
+/* crate_config_set_network_dns for a machine that exists, for when the host
+   moves to another network. */
+crate_status crate_machine_set_dns_server(crate_machine *machine, uint32_t network,
+                                          const char *address);
 
 /* Kills the machine if it is running, then frees it. Called from one of the
    machine's own callbacks, it does not wait for the machine's thread. */

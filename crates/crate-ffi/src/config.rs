@@ -28,6 +28,8 @@ pub(crate) const DISK_READ_ONLY: u32 = 1 << 0;
 pub(crate) const DISK_FULL_FLUSH: u32 = 1 << 1;
 pub(crate) const DISK_NO_FLUSH: u32 = 1 << 2;
 pub(crate) const DISK_DISCARD: u32 = 1 << 3;
+pub(crate) const DISK_FORMAT_RAW: u32 = 1 << 4;
+pub(crate) const DISK_FORMAT_QCOW2: u32 = 1 << 5;
 
 pub(crate) struct Disk {
     pub path: PathBuf,
@@ -38,6 +40,8 @@ pub(crate) struct Disk {
 pub(crate) struct Network {
     pub mac: Option<[u8; 6]>,
     pub ipv6: bool,
+    /// The server that answers the guest's DNS questions, if the app names one.
+    pub dns: Option<Ipv4Addr>,
     pub forwards: Vec<PortForward>,
 }
 
@@ -47,10 +51,10 @@ pub type InputReadyFn = unsafe extern "C" fn(*mut c_void, u32);
 /// `crate_console_callbacks`, as laid out in crate.h.
 #[repr(C)]
 pub struct ConsoleCallbacks {
-    size: usize,
-    context: *mut c_void,
-    output: Option<OutputFn>,
-    input_ready: Option<InputReadyFn>,
+    pub size: usize,
+    pub context: *mut c_void,
+    pub output: Option<OutputFn>,
+    pub input_ready: Option<InputReadyFn>,
 }
 
 /// An app's console callbacks, copied out of its struct.
@@ -91,6 +95,7 @@ pub struct Config {
     pub(crate) networks: Vec<Network>,
     pub(crate) consoles: Vec<Console>,
     pub(crate) displays: Vec<crate::display::Display>,
+    pub(crate) sound: Option<crate::sound::AppSound>,
     /// CRATE_INPUT_* bits.
     pub(crate) input: u32,
     pub(crate) state: Option<StateCallback>,
@@ -184,6 +189,7 @@ pub unsafe extern "C" fn crate_config_new(machine: *const c_char) -> *mut Config
         networks: Vec::new(),
         consoles: Vec::new(),
         displays: Vec::new(),
+        sound: None,
         input: 0,
         state: None,
     }))
@@ -419,7 +425,12 @@ pub unsafe extern "C" fn crate_config_add_disk(
     // SAFETY: the caller's contract.
     unsafe {
         with(config, |c| {
-            let known = DISK_READ_ONLY | DISK_FULL_FLUSH | DISK_NO_FLUSH | DISK_DISCARD;
+            let known = DISK_READ_ONLY
+                | DISK_FULL_FLUSH
+                | DISK_NO_FLUSH
+                | DISK_DISCARD
+                | DISK_FORMAT_RAW
+                | DISK_FORMAT_QCOW2;
             if flags & !known != 0 {
                 return fail(
                     Status::InvalidArgument,
@@ -428,6 +439,12 @@ pub unsafe extern "C" fn crate_config_add_disk(
             }
             if flags & DISK_FULL_FLUSH != 0 && flags & DISK_NO_FLUSH != 0 {
                 return fail(Status::InvalidArgument, "FULL_FLUSH and NO_FLUSH together");
+            }
+            if flags & DISK_FORMAT_RAW != 0 && flags & DISK_FORMAT_QCOW2 != 0 {
+                return fail(
+                    Status::InvalidArgument,
+                    "FORMAT_RAW and FORMAT_QCOW2 together",
+                );
             }
             if flags & DISK_DISCARD != 0 {
                 return fail(Status::Unsupported, "disks cannot discard yet");
@@ -521,6 +538,57 @@ pub unsafe extern "C" fn crate_config_set_network_ipv6(
                 Status::Ok
             }
             Err(status) => status,
+        })
+    }
+}
+
+/// A DNS server's IPv4 address from the app: NULL or empty for none.
+///
+/// # Safety
+///
+/// `address` is NULL or a NUL-terminated string.
+pub(crate) unsafe fn dns_address(address: *const c_char) -> Result<Option<Ipv4Addr>, Status> {
+    if address.is_null() {
+        return Ok(None);
+    }
+    // SAFETY: the caller's contract.
+    let s = unsafe { CStr::from_ptr(address) }.to_string_lossy();
+    if s.is_empty() {
+        return Ok(None);
+    }
+    s.parse::<Ipv4Addr>().map(Some).map_err(|_| {
+        fail(
+            Status::InvalidArgument,
+            format!("{s:?} is not an IPv4 address"),
+        )
+    })
+}
+
+/// `crate_config_set_network_dns`.
+///
+/// # Safety
+///
+/// As for `crate_config_free`; `address` is NULL or a NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crate_config_set_network_dns(
+    config: *mut Config,
+    index: u32,
+    address: *const c_char,
+) -> Status {
+    // SAFETY: the caller's contract.
+    unsafe {
+        with(config, |c| {
+            let dns = match dns_address(address) {
+                Ok(dns) => dns,
+                Err(status) => return status,
+            };
+            match network(c, index) {
+                Ok(n) => {
+                    n.dns = dns;
+                    Status::Ok
+                }
+                Err(status) => status,
+            }
         })
     }
 }

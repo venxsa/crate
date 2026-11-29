@@ -6,6 +6,7 @@
 //! interrupts, and the traits that machines, devices, CPU backends and host
 //! backends implement. Nothing here knows which guest runs.
 
+pub mod audio;
 pub mod block;
 pub mod board;
 pub mod bus;

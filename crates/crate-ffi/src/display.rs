@@ -26,14 +26,14 @@ pub(crate) const INPUT_TABLET: u32 = 1 << 1;
 /// `crate_frame`.
 #[repr(C)]
 pub struct CFrame {
-    width: u32,
-    height: u32,
-    stride: u32,
-    pixels: *const u8,
-    dirty_x: u32,
-    dirty_y: u32,
-    dirty_width: u32,
-    dirty_height: u32,
+    pub width: u32,
+    pub height: u32,
+    pub stride: u32,
+    pub pixels: *const u8,
+    pub dirty_x: u32,
+    pub dirty_y: u32,
+    pub dirty_width: u32,
+    pub dirty_height: u32,
 }
 
 pub type FrameFn = unsafe extern "C" fn(*mut c_void, u32, *const CFrame);
@@ -41,17 +41,17 @@ pub type FrameFn = unsafe extern "C" fn(*mut c_void, u32, *const CFrame);
 /// `crate_display_callbacks`.
 #[repr(C)]
 pub struct DisplayCallbacks {
-    size: usize,
-    context: *mut c_void,
-    frame: Option<FrameFn>,
+    pub size: usize,
+    pub context: *mut c_void,
+    pub frame: Option<FrameFn>,
 }
 
 /// `crate_display_mode`.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct DisplayMode {
-    width: u32,
-    height: u32,
+    pub width: u32,
+    pub height: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

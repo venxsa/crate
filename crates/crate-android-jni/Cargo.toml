@@ -1,0 +1,25 @@
+[package]
+name = "crate-android-jni"
+description = "JNI bridge between the engine and the Android app (libcrate.so)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+# `crate` is a Rust keyword, so the target has another name; the Android build
+# installs it as libcrate.so, which is also the SONAME build.rs gives it.
+name = "crate_android"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+crate-ffi.workspace = true
+jni.workspace = true
+
+[target.'cfg(target_arch = "aarch64")'.dependencies]
+crate-host.workspace = true
+
+[lints]
+workspace = true

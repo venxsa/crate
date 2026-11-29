@@ -14,6 +14,7 @@ pub mod decode;
 pub mod emit;
 mod mem;
 pub mod mmu;
+mod signals;
 pub mod smp;
 pub mod state;
 pub mod translate;
