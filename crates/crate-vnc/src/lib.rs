@@ -384,7 +384,7 @@ fn serve(shared: &Arc<Shared>, reader: Box<dyn Stream>, writer: Box<dyn Stream>)
     });
 }
 
-fn read_exact<const N: usize>(r: &mut dyn Read) -> io::Result<[u8; N]> {
+fn read_exact<const N: usize>(r: &mut (impl Read + ?Sized)) -> io::Result<[u8; N]> {
     let mut b = [0u8; N];
     r.read_exact(&mut b)?;
     Ok(b)
